@@ -44,23 +44,24 @@ public class ReminderController {
     }
 
     @GetMapping("/{id}")
-    public Reminder getReminderbyId(@RequestBody String id) {
+    public Reminder getReminderbyId(@PathVariable String id) {
         return reminderService.getReminderById(id);
     }
 
     @PutMapping("/{id}")
-    public Reminder updateReminder(@RequestBody String id, @RequestBody ReminderRequest dto) {
-
+    public Reminder updateReminder(@PathVariable String id, @RequestBody ReminderRequest dto) {
+        System.out.println("put method invoked");
         Reminder reminder = reminderService.getReminderById(id);
         if (reminder.isNotified() == false) {
             reminder.setNotified(true);
         }
+        System.out.println("put method worked completely");
         return reminderService.updateReminder(id, dto);
     }
 
 
     @DeleteMapping("/{id}")
-    public void deleteReminder(@RequestBody String id) {
+    public void deleteReminder(@PathVariable String id) {
         reminderService.deleteReminder(id);
     }
 }
