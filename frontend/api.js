@@ -71,5 +71,12 @@ const api = {
   getNotes: () => api.get('/note'),
   createNote: (noteData) => api.post('/note/createNote', noteData),
   updateNote: (noteData) => api.put('/note', noteData),
-  deleteNote: (id) => api.delete(`/note/${id}`) // Note: Ensure backend supports /note/{id} or adjust to backend spec
+  deleteNote: (id) => api.delete(`/note/${id}`),
+
+  // Reminders
+  getActiveReminders: () => api.get('/api/reminders/getActiveReminder'),
+  getReminderById: (id) => api.get(`/api/reminders/${id}`),
+  createReminder: (data) => api.post('/api/reminders', data),
+  updateReminder: (id, data) => api.put(`/api/reminders/${id}`, data),
+  deleteReminder: (id) => api.delete(`/api/reminders/${id}`)
 };

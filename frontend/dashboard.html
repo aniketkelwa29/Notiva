@@ -11,6 +11,7 @@
   <script src="api.js"></script>
   <script src="app.js"></script>
   <script src="notiva-bg.js"></script>
+  <script src="reminder.js"></script>
   <style>
     .welcome-chip { display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:700; letter-spacing:.18em; text-transform:uppercase; color:var(--primary); background:rgba(99,102,241,.1); border:1px solid rgba(99,102,241,.2); border-radius:999px; padding:5px 14px; margin-bottom:12px; }
     .stat-num { font-size:52px; font-weight:900; letter-spacing:-.04em; color:#fff; line-height:1; }
@@ -229,8 +230,26 @@
         const notes = await api.getNotes() || [];
         const arr = Array.isArray(notes) ? notes : [];
         document.getElementById('stat-total').textContent = arr.length;
-        const today = new Date().toDateString();
-        document.getElementById('stat-today').textContent = arr.filter(n => new Date(n.currenttime || n.createdAt).toDateString() === today).length;
+
+        // Robust "today" check — tries all possible backend date field names
+        const now = new Date();
+        const todayY = now.getFullYear(), todayM = now.getMonth(), todayD = now.getDate();
+
+        function parseLocalDate(str) {
+          if (!str) return null;
+          const cleaned = String(str).replace('T', ' ').replace(/\.\d+Z?$/, '');
+          const d = new Date(cleaned);
+          return isNaN(d.getTime()) ? null : d;
+        }
+
+        function isToday(note) {
+          const raw = note.currenttime || note.createdAt || note.created_at || note.date || note.updatedAt || null;
+          const d = parseLocalDate(raw);
+          return d && d.getFullYear() === todayY && d.getMonth() === todayM && d.getDate() === todayD;
+        }
+
+        if (arr.length > 0) console.log('[Notiva] Note fields:', Object.keys(arr[0]), arr[0]);
+        document.getElementById('stat-today').textContent = arr.filter(isToday).length;
 
         const container = document.getElementById('recent-container');
         const sorted = arr.sort((a,b) => new Date(b.currenttime||b.createdAt) - new Date(a.currenttime||a.createdAt));

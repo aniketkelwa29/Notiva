@@ -142,7 +142,15 @@
       txt.textContent = 'Saving…';
 
       try {
-        await api.createNote({ title, content, userId: NotivaState.user.id || NotivaState.user.userName || 'unknown' });
+        const newNote = await api.createNote({ title, content, userId: NotivaState.user.id || NotivaState.user.userName || 'unknown' });
+        // If user set a reminder with temp ID, migrate it to the real note ID
+        const tempReminder = ReminderStore.get(_remNoteId);
+        if (tempReminder && newNote && newNote.id) {
+          try {
+            await ReminderStore.save(newNote.id, { title, reminderTime: tempReminder.reminderISO || new Date(tempReminder.time).toISOString().slice(0, 16) });
+            ReminderStore._remove(_remNoteId);
+          } catch(re) { console.warn('Reminder migration failed', re); }
+        }
         showToast('Note saved successfully! 🎉','success');
         setTimeout(() => window.location.href = 'notes.html', 900);
       } catch(err) {

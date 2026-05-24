@@ -187,22 +187,82 @@
   document.head.appendChild(s);
 })();
 
-/* ── Reminder Storage ── */
+/* ── Reminder Store (backend-backed + local cache) ── */
 const ReminderStore = {
-  key: 'notiva_reminders',
-  getAll() { try { return JSON.parse(localStorage.getItem(this.key)) || {}; } catch { return {}; } },
-  get(noteId) { return this.getAll()[noteId] || null; },
-  set(noteId, data) {
-    const all = this.getAll();
-    all[noteId] = data;
-    localStorage.setItem(this.key, JSON.stringify(all));
+  _cache: {}, // noteId -> { id, time, title, fired, backendId }
+
+  getAll() { return this._cache; },
+  get(noteId) { return this._cache[noteId] || null; },
+
+  _set(noteId, data) { this._cache[noteId] = data; },
+  _remove(noteId) { delete this._cache[noteId]; },
+
+  // Convert backend reminderTime string to local ISO for datetime-local input
+  _toLocalISO(str) {
+    if (!str) return '';
+    // Backend returns 'YYYY-MM-DDTHH:mm:ss' without timezone — treat as local
+    return str.length > 16 ? str.slice(0, 16) : str;
   },
-  remove(noteId) {
-    const all = this.getAll();
-    delete all[noteId];
-    localStorage.setItem(this.key, JSON.stringify(all));
+
+  // Create or update reminder via backend
+  async save(noteId, { title, reminderTime }) {
+    const existing = this.get(noteId);
+    try {
+      let res;
+      if (existing && existing.backendId) {
+        res = await api.updateReminder(existing.backendId, { title, message: title, reminderTime, notified: false });
+      } else {
+        res = await api.createReminder({ title, message: title, reminderTime, notified: false });
+      }
+      // Parse as local time (backend has no Z suffix)
+      const localISO = this._toLocalISO(res.reminderTime);
+      const ts = new Date(localISO).getTime();
+      this._set(noteId, { backendId: res.id, time: ts, title: res.title, fired: res.notified, reminderISO: localISO });
+      return res;
+    } catch (e) { throw e; }
+  },
+
+  async remove(noteId) {
+    const existing = this.get(noteId);
+    if (existing && existing.backendId) {
+      try { await api.deleteReminder(existing.backendId); } catch (e) { console.warn('Delete reminder failed', e); }
+    }
+    this._remove(noteId);
+  },
+
+  // Seed cache from backend active reminders
+  async fetchActive() {
+    try {
+      const list = await api.getActiveReminders();
+      if (Array.isArray(list)) {
+        list.forEach(r => {
+          const key = r.id; // use backendId as noteId key
+          const localISO = this._toLocalISO(r.reminderTime);
+          const ts = new Date(localISO).getTime();
+          // Always update cache with latest backend state
+          this._cache[key] = { backendId: r.id, time: ts, title: r.title, fired: r.notified, reminderISO: localISO };
+        });
+      }
+    } catch (e) { console.warn('Could not fetch active reminders', e); }
+  },
+
+  // Fetch a single reminder by backend ID and refresh cache
+  async fetchOne(backendId, noteId) {
+    try {
+      const r = await api.getReminderById(backendId);
+      const localISO = this._toLocalISO(r.reminderTime);
+      const ts = new Date(localISO).getTime();
+      this._cache[noteId] = { backendId: r.id, time: ts, title: r.title, fired: r.notified, reminderISO: localISO };
+      return this._cache[noteId];
+    } catch (e) {
+      console.warn('Could not fetch reminder', e);
+      return null;
+    }
   }
 };
+
+// Bootstrap: load active reminders from backend into cache (only when logged in)
+if (typeof api !== 'undefined' && api.getToken()) ReminderStore.fetchActive();
 
 /* ── Bell Sound (Web Audio API) ── */
 function playReminderSound() {
@@ -255,7 +315,7 @@ function showReminderAlert(noteTitle, noteId) {
         You set a reminder for<br>
         <span style="color:#FDE68A;font-weight:700;">"${noteTitle}"</span>
       </p>
-      <button class="r-dismiss-btn" onclick="this.closest('.r-alert-overlay').remove(); if(typeof ReminderStore!=='undefined') ReminderStore.remove('${noteId}');">
+      <button class="r-dismiss-btn" onclick="this.closest('.r-alert-overlay').remove(); if(typeof ReminderStore!=='undefined') ReminderStore.remove('${noteId}').catch(()=>{});">
         <span style="display:flex;align-items:center;justify-content:center;gap:8px;">
           <span class="material-symbols-outlined" style="font-size:18px">check_circle</span>
           Got it!
@@ -273,13 +333,14 @@ function checkReminders() {
   Object.entries(all).forEach(([noteId, r]) => {
     if (r.time <= now && !r.fired) {
       r.fired = true;
-      ReminderStore.set(noteId, r);
+      ReminderStore._set(noteId, r);
       showReminderAlert(r.title, noteId);
     }
   });
 }
-// Check every 30 seconds
+// Check every 30 seconds; also re-sync from backend every 5 minutes
 setInterval(checkReminders, 30000);
+setInterval(() => { if (typeof api !== 'undefined') ReminderStore.fetchActive(); }, 300000);
 checkReminders();
 
 /* ── Email Preview Modal ── */
@@ -331,18 +392,16 @@ function showEmailPreview(noteTitle, reminderTime, userEmail) {
   document.body.appendChild(overlay);
 }
 
-/* ── Main: Open Reminder Modal ── */
-function openReminderModal(noteId, noteTitle) {
-  const existing = document.getElementById('r-modal-overlay');
-  if (existing) existing.remove();
-
-  const current = ReminderStore.get(noteId);
+/* ── Build & render the reminder modal DOM ── */
+function _renderReminderModal(noteId, noteTitle, current) {
   const hasReminder = current && !current.fired;
-
-  // Ensure browser notification permission
-  if (Notification.permission === 'default') Notification.requestPermission();
-
   const minDT = new Date(Date.now() + 60000).toISOString().slice(0, 16);
+
+  // Use stored local ISO string, or derive from timestamp
+  let currentVal = '';
+  if (hasReminder) {
+    currentVal = current.reminderISO || new Date(current.time).toLocaleString('sv-SE', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' }).replace(' ', 'T').slice(0, 16);
+  }
 
   const overlay = document.createElement('div');
   overlay.id = 'r-modal-overlay';
@@ -369,7 +428,7 @@ function openReminderModal(noteId, noteTitle) {
 
       <div class="r-section-label">Reminder Date & Time</div>
       <input type="datetime-local" id="r-datetime" class="r-datetime-input" min="${minDT}"
-        value="${hasReminder ? new Date(current.time).toISOString().slice(0, 16) : ''}"
+        value="${currentVal}"
         style="margin-bottom:22px;">
 
       <button class="r-set-btn" id="r-set-btn">
@@ -390,16 +449,23 @@ function openReminderModal(noteId, noteTitle) {
       <p style="font-size:11px;color:#374151;text-align:center;margin-top:14px;letter-spacing:.04em;">You'll get an in-app alert + email at the set time</p>
     </div>`;
 
-  // Set reminder
-  overlay.querySelector('#r-set-btn').addEventListener('click', () => {
+  // Set / Update reminder
+  overlay.querySelector('#r-set-btn').addEventListener('click', async () => {
     const val = document.getElementById('r-datetime').value;
     if (!val) { showToast('Please pick a date and time.', 'warning', '⚠️ No Time Set'); return; }
     const ts = new Date(val).getTime();
     if (ts <= Date.now()) { showToast('Please choose a future time.', 'warning', '⚠️ Invalid Time'); return; }
-    ReminderStore.set(noteId, { time: ts, title: noteTitle, fired: false });
-    updateReminderBtn(noteId);
-    overlay.remove();
-    showToast(`Reminder set for ${new Date(ts).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`, 'success', '⏰ Reminder Set!');
+    const btn = overlay.querySelector('#r-set-btn');
+    btn.disabled = true; btn.style.opacity = '0.7';
+    try {
+      await ReminderStore.save(noteId, { title: noteTitle, reminderTime: val });
+      updateReminderBtn(noteId);
+      overlay.remove();
+      showToast(`Reminder set for ${new Date(ts).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`, 'success', '⏰ Reminder Set!');
+    } catch (err) {
+      showToast('Failed to save reminder. Please try again.', 'error', '❌ Error');
+      btn.disabled = false; btn.style.opacity = '1';
+    }
   });
 
   // Email preview
@@ -411,15 +477,34 @@ function openReminderModal(noteId, noteTitle) {
 
   // Clear
   const clearBtn = overlay.querySelector('#r-clear-btn');
-  if (clearBtn) clearBtn.addEventListener('click', () => {
-    ReminderStore.remove(noteId);
-    updateReminderBtn(noteId);
-    overlay.remove();
-    showToast('Reminder cleared.', 'info', '🔕 Cleared');
+  if (clearBtn) clearBtn.addEventListener('click', async () => {
+    clearBtn.disabled = true;
+    try {
+      await ReminderStore.remove(noteId);
+      updateReminderBtn(noteId);
+      overlay.remove();
+      showToast('Reminder cleared.', 'info', '🔕 Cleared');
+    } catch (err) {
+      showToast('Failed to clear reminder.', 'error', '❌ Error');
+      clearBtn.disabled = false;
+    }
   });
 
   overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
   document.body.appendChild(overlay);
+}
+
+/* ── Main: Open Reminder Modal (instant — uses cache, no network delay) ── */
+function openReminderModal(noteId, noteTitle) {
+  const existing = document.getElementById('r-modal-overlay');
+  if (existing) existing.remove();
+
+  // Request notification permission silently in background
+  if (Notification.permission === 'default') Notification.requestPermission();
+
+  // Render immediately from cache — zero delay
+  const current = ReminderStore.get(noteId);
+  _renderReminderModal(noteId, noteTitle, current);
 }
 
 /* ── Update Bell Button State ── */
