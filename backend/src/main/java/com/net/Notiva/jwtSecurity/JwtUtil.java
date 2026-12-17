@@ -16,8 +16,6 @@ public class JwtUtil {
    // private String secretkey = "notiva-key-generation-process-for-security-purpose";
 
     public String generrateToken(String userName) {
-
-
         return Jwts.builder()
                 .setSubject(userName)
                 .setIssuedAt(new Date())

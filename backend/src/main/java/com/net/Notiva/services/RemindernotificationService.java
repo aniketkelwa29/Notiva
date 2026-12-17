@@ -12,8 +12,6 @@ import java.util.List;
 @Service
 public class RemindernotificationService {
 
-
-
     @Autowired
     private ReminderRepository reminderRepository;
 

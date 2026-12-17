@@ -50,12 +50,10 @@ public class ReminderController {
 
     @PutMapping("/{id}")
     public Reminder updateReminder(@PathVariable String id, @RequestBody ReminderRequest dto) {
-        System.out.println("put method invoked");
         Reminder reminder = reminderService.getReminderById(id);
         if (reminder.isNotified() == false) {
             reminder.setNotified(true);
         }
-        System.out.println("put method worked completely");
         return reminderService.updateReminder(id, dto);
     }
 
